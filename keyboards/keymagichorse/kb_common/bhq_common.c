@@ -42,6 +42,10 @@ bool usb_power_connected(void) {
 #endif
 }
 
+// 蓝牙模块配置发送标志:置 1 后,bhq_wireless_task 延迟 500ms 发送一次
+static uint8_t  is_config_pending = 1;
+static uint32_t config_send_time  = 0;
+
 
 void bhq_common_init(void)
 {
@@ -73,7 +77,18 @@ bool process_record_bhq(uint16_t keycode, keyrecord_t *record) {
 #   if defined(KB_LPM_ENABLED)
     lpm_timer_reset();  // 这里用于低功耗，按下任何按键刷新低功耗计时器
 #endif
-
+#if defined(KB_CHECK_BATTERY_ENABLED)
+    if(keycode == BAT_INFO && record->event.pressed)
+    {
+        // 输出电池信息: Bat: 85% 3950mV
+        char buf[24];
+        int  len = snprintf(buf, sizeof(buf), "Bat: %d%% %dmV", battery_get_percent(), battery_get_mv());
+        if (len > 0) {
+            send_string(buf);
+        }
+        return false;
+    }
+#endif
     // 如果是无线模式 且 没有连接的情况下 按下任意按键触发广播
     if ( (IS_WIRELESS_TRANSPORT(transport_get()) == true)  && wireless_get() != WT_STATE_CONNECTED ) 
     {
@@ -185,21 +200,6 @@ bool process_record_bhq(uint16_t keycode, keyrecord_t *record) {
             }
             return true;
         }
-#if defined(KB_CHECK_BATTERY_ENABLED)
-        case BAT_INFO:
-        {
-            if(record->event.pressed)
-            {
-                // 输出电池信息: Bat: 85% 3950mV
-                char buf[24];
-                int  len = snprintf(buf, sizeof(buf), "Bat: %d%% %dmV\n", battery_get_percent(), battery_get_mv());
-                if (len > 0) {
-                    send_string(buf);
-                }
-            }
-            return false;
-        }
-#endif
     }
     return true;
 }
@@ -302,5 +302,47 @@ void bhq_wireless_task(void)
     battery_task();
     bhq_common_battery_low_task();
 #endif
+
+    if (is_config_pending == 1) {   // 稍微延迟500ms 等稳定一下下再发
+        if (timer_elapsed32(config_send_time) >= 500) {
+            is_config_pending = 0;
+
+            // 局部变量,指定初始化(designated initializer),从 QMK 配置宏取值
+            bhqDevConfigInfo_t cfg = {
+                .vendor_id_source               = 1,    // 1: USB-IF
+                .verndor_id                     = VENDOR_ID,
+                .product_id                     = PRODUCT_ID,
+
+                .le_connection_interval_min     = 6,    // 最小连接间隔(1.25ms)
+                .le_connection_interval_max     = 35,   // 最大连接间隔(1.25ms)
+                .le_connection_interval_timeout = 500,  // 连接间隔超时
+                .tx_poweer                      = 0x3D, // 最强
+
+                // 电池相关字段已废弃,全部填 0
+                .mk_is_read_battery_voltage     = 0,
+                .mk_adc_pga                     = 0,
+                .mk_rvd_r1                      = 0,
+                .mk_rvd_r2                      = 0,
+
+                .sleep_1_s                      = 10,   // 一级休眠(秒)
+                .sleep_2_s                      = 300,  // 二级休眠/关机(秒)
+
+                .bleNameStrLength               = strlen(BLE_NAME), // 蓝牙名称
+                .bleNameStr                     = BLE_NAME,
+
+                .bleSwiftPairNameStrLength      = strlen(BLE_SWIFT_PAIR_NAME), // 蓝牙swift pair名称
+                .bleSwiftPairNameStr            = BLE_SWIFT_PAIR_NAME,
+
+                .usbNameStrLength               = strlen(USB_DOG_NAME),     // USB接收器名称
+                .usbNameStr                     = USB_DOG_NAME,
+
+                .usbVendorNameStrLength         = strlen(USB_DOG_VENDOR_NAME),  // USB接收器厂商名称
+                .usbVendorNameStr               = USB_DOG_VENDOR_NAME,
+            };
+
+
+            bhq_ConfigParam(cfg);
+        }
+    }
 }
 
